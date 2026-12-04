@@ -1,0 +1,51 @@
+name: Mirror Releases from Yosan__dev
+
+# Installed apps check this repo for updates. CI publishes to yosanfinance-sudo/Yosan__dev,
+# so this copies its latest release (APK + notes) here using this repo's own token.
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mirror-releases
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SRC: yosanfinance-sudo/Yosan__dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mirror latest release
+        run: |
+          TAG=$(gh release view --repo "$SRC" --json tagName --jq .tagName)
+          if [ -z "$TAG" ]; then echo "::error::No latest release found in $SRC"; exit 1; fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$TAG already mirrored."
+            exit 0
+          fi
+          APK="yosan-${TAG#v}.apk"
+          mkdir -p dl
+          gh release download "$TAG" --repo "$SRC" --pattern "$APK" --dir dl
+          if [ ! -s "dl/$APK" ]; then echo "::error::$APK not found in $SRC release $TAG"; exit 1; fi
+          gh release view "$TAG" --repo "$SRC" --json name --jq .name > title.txt
+          gh release view "$TAG" --repo "$SRC" --json body --jq .body > notes.md
+
+          # Record the version as a commit so scheduled runs stay enabled (GitHub pauses them after 60 days without activity).
+          echo "$TAG" > LATEST
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          git add LATEST
+          git commit -m "chore: mirror $TAG"
+          git push
+
+          gh release create "$TAG" "dl/$APK" --repo "$GITHUB_REPOSITORY" --target main \
+            --title "$(cat title.txt)" --notes-file notes.md --latest
+          echo "Mirrored $TAG"
